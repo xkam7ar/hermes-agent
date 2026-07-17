@@ -142,18 +142,21 @@ callback through to the verifier. (Also registered on the optional
   - `exp` / `nbf` (30s leeway),
   - `purpose == "cron_fire"` — a general agent JWT (no/other purpose) is
     rejected so it can't be replayed against this endpoint.
-- **Body:** `{"job_id": "ab12cd34", "fire_at": "..."}` (only `job_id` is used).
+- **Body:** `{"job_id": "ab12cd34", "fire_at": "..."}`. The agent uses
+  the timezone-aware `fire_at` as the occurrence identifier for durable replay
+  protection.
 - **Behavior:**
   - invalid/missing/forged/expired/wrong-aud/wrong-purpose token → **401**, no
     execution.
   - missing `job_id` → **400**.
+  - malformed or timezone-naive `fire_at` → **400**.
   - valid → **202 `{"status": "accepted", "job_id": "..."}`** immediately, and
     the job runs in the background. 202-before-run means a long agent turn never
     trips the relay's HTTP timeout.
 - **At-most-once:** the agent claims the job with a store-level compare-and-set
   (`claim_job_for_fire`) before running. A relay/scheduler retry that arrives
-  while the first fire is in flight (or after it completed) loses the claim and
-  does not double-run.
+  while the first fire is in flight loses the claim. After completion, the
+  stored `fire_at` prevents the same or an older occurrence from running again.
 
 ---
 

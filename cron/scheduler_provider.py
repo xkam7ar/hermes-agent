@@ -82,7 +82,14 @@ class CronScheduler(ABC):
         Built-in: no-op (it re-reads jobs.json on every tick)."""
         return None
 
-    def fire_due(self, job_id: str, *, adapters: Any = None, loop: Any = None) -> bool:
+    def fire_due(
+        self,
+        job_id: str,
+        *,
+        adapters: Any = None,
+        loop: Any = None,
+        fire_at: str | None = None,
+    ) -> bool:
         """Run a single job NOW via the shared orchestrator. Called by the
         inbound fire webhook when an external scheduler signals a job is due.
 
@@ -97,7 +104,8 @@ class CronScheduler(ABC):
         from cron.jobs import claim_job_for_fire, get_job
         from cron.scheduler import run_one_job
 
-        if not claim_job_for_fire(job_id):
+        claim_kwargs = {"fire_at": fire_at} if fire_at is not None else {}
+        if not claim_job_for_fire(job_id, **claim_kwargs):
             return False  # another machine already claimed this fire
         job = get_job(job_id)
         if job is None:

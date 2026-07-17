@@ -43,9 +43,11 @@ class _SpyProvider:
 
     def __init__(self):
         self.fired = []
+        self.fire_times = []
 
-    def fire_due(self, job_id, *, adapters=None, loop=None):
+    def fire_due(self, job_id, *, adapters=None, loop=None, fire_at=None):
         self.fired.append(job_id)
+        self.fire_times.append(fire_at)
         return True
 
 
@@ -75,6 +77,53 @@ async def test_valid_token_accepts_and_fires(adapter, monkeypatch):
             break
         await asyncio.sleep(0.01)
     assert spy.fired == ["abc123"]
+
+
+@pytest.mark.asyncio
+async def test_fire_occurrence_is_forwarded_to_the_scheduler(adapter, monkeypatch):
+    spy = _SpyProvider()
+    monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", lambda: spy)
+    monkeypatch.setattr(
+        "plugins.cron_providers.chronos.verify.get_fire_verifier",
+        lambda: (lambda **kw: {"purpose": "cron_fire", "aud": "agent:x"}),
+    )
+    fire_at = "2026-06-18T12:00:00+00:00"
+
+    app = _create_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        resp = await cli.post(
+            "/api/cron/fire",
+            headers={"Authorization": "Bearer good"},
+            json={"job_id": "abc123", "fire_at": fire_at},
+        )
+        assert resp.status == 202
+
+    for _ in range(50):
+        if spy.fired:
+            break
+        await asyncio.sleep(0.01)
+    assert spy.fire_times == [fire_at]
+
+
+@pytest.mark.asyncio
+async def test_invalid_fire_occurrence_is_rejected(adapter, monkeypatch):
+    spy = _SpyProvider()
+    monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", lambda: spy)
+    monkeypatch.setattr(
+        "plugins.cron_providers.chronos.verify.get_fire_verifier",
+        lambda: (lambda **kw: {"purpose": "cron_fire", "aud": "agent:x"}),
+    )
+
+    app = _create_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        resp = await cli.post(
+            "/api/cron/fire",
+            headers={"Authorization": "Bearer good"},
+            json={"job_id": "abc123", "fire_at": "not-a-time"},
+        )
+
+    assert resp.status == 400
+    assert spy.fired == []
 
 
 @pytest.mark.asyncio

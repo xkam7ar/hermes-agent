@@ -31,7 +31,7 @@ try:
     import msvcrt
 except ImportError:  # pragma: no cover - non-Windows
     msvcrt = None
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from hermes_constants import get_hermes_home
 from typing import Optional, Dict, List, Any, Set, Tuple, Union
@@ -1492,6 +1492,12 @@ def mark_job_run(job_id: str, success: bool, error: Optional[str] = None,
                 job["last_error"] = error if not success else None
                 # Track delivery failures separately — cleared on successful delivery
                 job["last_delivery_error"] = delivery_error
+                # Preserve the completed external occurrence before clearing
+                # its in-flight claim. A delayed relay retry can then be
+                # rejected even after this run has finished.
+                fire_claim = job.get("fire_claim")
+                if isinstance(fire_claim, dict) and fire_claim.get("fire_at"):
+                    job["last_external_fire_at"] = fire_claim["fire_at"]
                 # Clear any external-fire claim so a re-armed recurring job can
                 # be claimed again on its next fire (Phase 4C CAS).
                 job["fire_claim"] = None
@@ -1707,7 +1713,25 @@ def _machine_id() -> str:
     return f"{host}:{os.getpid()}"
 
 
-def claim_job_for_fire(job_id: str, *, claim_ttl_seconds: int = 300) -> bool:
+def normalize_external_fire_at(fire_at: object) -> str | None:
+    """Return an aware external occurrence timestamp normalized to UTC."""
+    if not isinstance(fire_at, str) or not fire_at.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(fire_at.strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def claim_job_for_fire(
+    job_id: str,
+    *,
+    claim_ttl_seconds: int = 300,
+    fire_at: str | None = None,
+) -> bool:
     """Atomically claim a job for a single external 'fire' (multi-machine
     at-most-once). Returns True iff THIS caller won the claim.
 
@@ -1735,6 +1759,18 @@ def claim_job_for_fire(job_id: str, *, claim_ttl_seconds: int = 300) -> bool:
                 continue
             if not job.get("enabled", True) or job.get("state") == "paused":
                 return False
+            normalized_fire_at = None
+            if fire_at is not None:
+                normalized_fire_at = normalize_external_fire_at(fire_at)
+                if normalized_fire_at is None:
+                    return False
+                last_fire_at = normalize_external_fire_at(
+                    job.get("last_external_fire_at")
+                )
+                if last_fire_at is not None and datetime.fromisoformat(
+                    normalized_fire_at
+                ) <= datetime.fromisoformat(last_fire_at):
+                    return False
             now = _hermes_now()
             existing = job.get("fire_claim")
             if existing:
@@ -1752,6 +1788,8 @@ def claim_job_for_fire(job_id: str, *, claim_ttl_seconds: int = 300) -> bool:
                 except Exception:
                     pass  # malformed claim → overwrite
             job["fire_claim"] = {"at": now.isoformat(), "by": _machine_id()}
+            if normalized_fire_at is not None:
+                job["fire_claim"]["fire_at"] = normalized_fire_at
             kind = job.get("schedule", {}).get("kind")
             if kind in {"cron", "interval"}:
                 nxt = compute_next_run(job["schedule"], now.isoformat())

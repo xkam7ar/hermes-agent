@@ -4281,6 +4281,15 @@ class APIServerAdapter(BasePlatformAdapter):
             job_id = (body or {}).get("job_id")
             if not job_id:
                 return web.json_response({"error": "missing job_id"}, status=400)
+            fire_at = (body or {}).get("fire_at")
+            if fire_at is not None:
+                from cron.jobs import normalize_external_fire_at
+
+                fire_at = normalize_external_fire_at(fire_at)
+                if fire_at is None:
+                    return web.json_response(
+                        {"error": "invalid fire_at"}, status=400
+                    )
 
             from cron.scheduler_provider import resolve_cron_scheduler
             provider = resolve_cron_scheduler()
@@ -4288,8 +4297,11 @@ class APIServerAdapter(BasePlatformAdapter):
             loop = asyncio.get_running_loop()
             # Fire in the background (202 immediately). fire_due claims via the
             # store CAS, so a retry while this is in flight is de-duped.
+            fire_kwargs = {"adapters": None, "loop": loop}
+            if fire_at is not None:
+                fire_kwargs["fire_at"] = fire_at
             task = asyncio.create_task(
-                asyncio.to_thread(provider.fire_due, job_id, adapters=None, loop=loop)
+                asyncio.to_thread(provider.fire_due, job_id, **fire_kwargs)
             )
             reservation["detached"] = True
             task.add_done_callback(

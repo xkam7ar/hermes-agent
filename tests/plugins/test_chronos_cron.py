@@ -170,13 +170,16 @@ def test_reconcile_skips_already_armed_same_time(temp_home, chronos, monkeypatch
 
 def test_fire_due_rearms_next_oneshot(chronos, monkeypatch):
     prov, fake = chronos
+    forwarded = {}
     # super().fire_due runs the job; stub the ABC default to "ran".
     monkeypatch.setattr("cron.scheduler_provider.CronScheduler.fire_due",
-                        lambda self, jid, **kw: True)
+                        lambda self, jid, **kw: forwarded.update(kw) or True)
     monkeypatch.setattr("cron.jobs.get_job",
                         lambda jid: {"id": jid, "enabled": True, "next_run_at": "2026-06-18T12:05:00+00:00"})
 
-    assert prov.fire_due("j1") is True
+    fire_at = "2026-06-18T12:00:00+00:00"
+    assert prov.fire_due("j1", fire_at=fire_at) is True
+    assert forwarded["fire_at"] == fire_at
     assert [p["job_id"] for p in fake.provisions] == ["j1"]
     assert fake.provisions[0]["fire_at"] == "2026-06-18T12:05:00+00:00"
 

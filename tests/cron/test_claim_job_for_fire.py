@@ -82,3 +82,30 @@ def test_mark_job_run_clears_claim(temp_home):
     assert get_job(jid).get("fire_claim") is None
     # …and the re-armed recurring job is claimable again.
     assert claim_job_for_fire(jid) is True
+
+
+def test_completed_external_fire_cannot_be_replayed(temp_home):
+    from cron.jobs import create_job, claim_job_for_fire, get_job, mark_job_run
+
+    job = create_job(prompt="x", schedule="every 5m", name="completed")
+    jid = job["id"]
+    completed_fire = "2026-06-18T12:00:00+00:00"
+
+    assert claim_job_for_fire(jid, fire_at=completed_fire) is True
+    mark_job_run(jid, success=True)
+
+    assert get_job(jid)["last_external_fire_at"] == completed_fire
+    assert claim_job_for_fire(jid, fire_at=completed_fire) is False
+    assert claim_job_for_fire(jid, fire_at="2026-06-18T14:00:00+02:00") is False
+    assert claim_job_for_fire(jid, fire_at="2026-06-18T11:59:00+00:00") is False
+    assert claim_job_for_fire(jid, fire_at="2026-06-18T12:05:00+00:00") is True
+
+
+def test_invalid_external_fire_time_is_rejected(temp_home):
+    from cron.jobs import create_job, claim_job_for_fire, get_job
+
+    job = create_job(prompt="x", schedule="every 5m", name="invalid")
+
+    assert claim_job_for_fire(job["id"], fire_at="not-a-time") is False
+    assert claim_job_for_fire(job["id"], fire_at="2026-06-18T12:00:00") is False
+    assert get_job(job["id"]).get("fire_claim") is None

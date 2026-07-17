@@ -10894,7 +10894,12 @@ async def delete_cron_job(job_id: str, profile: Optional[str] = None):
     return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile)
 
 
-def _fire_cron_job_for_profile(profile: str, job_id: str) -> bool:
+def _fire_cron_job_for_profile(
+    profile: str,
+    job_id: str,
+    *,
+    fire_at: str | None = None,
+) -> bool:
     """Run ONE due cron job end-to-end for ``profile`` via the resolved
     scheduler provider's ``fire_due`` (store CAS claim + ``run_one_job``).
 
@@ -10915,7 +10920,10 @@ def _fire_cron_job_for_profile(profile: str, job_id: str) -> bool:
     try:
         with cron_jobs.use_cron_store(home):
             provider = resolve_cron_scheduler()
-            return bool(provider.fire_due(job_id, adapters=None, loop=None))
+            fire_kwargs = {"adapters": None, "loop": None}
+            if fire_at is not None:
+                fire_kwargs["fire_at"] = fire_at
+            return bool(provider.fire_due(job_id, **fire_kwargs))
     finally:
         reset_hermes_home_override(token)
 
@@ -10961,6 +10969,13 @@ async def cron_fire_webhook(request: Request):
     job_id = (body or {}).get("job_id") if isinstance(body, dict) else None
     if not job_id:
         return JSONResponse({"error": "missing job_id"}, status_code=400)
+    fire_at = (body or {}).get("fire_at") if isinstance(body, dict) else None
+    if fire_at is not None:
+        from cron.jobs import normalize_external_fire_at
+
+        fire_at = normalize_external_fire_at(fire_at)
+        if fire_at is None:
+            return JSONResponse({"error": "invalid fire_at"}, status_code=400)
 
     # _find_cron_job_profile walks every profile and lists its jobs (file
     # I/O per profile) — run it off the event loop like the other cron
@@ -10973,8 +10988,14 @@ async def cron_fire_webhook(request: Request):
 
     # Run in the background; the store CAS claim inside fire_due de-dupes a
     # NAS/scheduler retry that arrives while this is in flight.
+    fire_kwargs = {"fire_at": fire_at} if fire_at is not None else {}
     asyncio.create_task(
-        asyncio.to_thread(_fire_cron_job_for_profile, profile, job_id)
+        asyncio.to_thread(
+            _fire_cron_job_for_profile,
+            profile,
+            job_id,
+            **fire_kwargs,
+        )
     )
     return JSONResponse({"status": "accepted", "job_id": job_id}, status_code=202)
 

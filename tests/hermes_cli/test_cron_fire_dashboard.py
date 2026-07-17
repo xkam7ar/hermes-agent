@@ -96,6 +96,31 @@ def test_missing_job_id_400(monkeypatch):
         client.close()
 
 
+def test_invalid_fire_at_400(monkeypatch):
+    fired = []
+    monkeypatch.setattr(
+        "plugins.cron_providers.chronos.verify.get_fire_verifier",
+        lambda: (lambda **kw: {"purpose": "cron_fire"}),
+    )
+    monkeypatch.setattr(
+        web_server,
+        "_fire_cron_job_for_profile",
+        lambda *args, **kwargs: fired.append((args, kwargs)),
+    )
+    client, pa, ph = _client(auth_required=False)
+    try:
+        resp = client.post(
+            "/api/cron/fire",
+            headers={"Authorization": "Bearer good"},
+            json={"job_id": "j1", "fire_at": "not-a-time"},
+        )
+        assert resp.status_code == 400
+        assert fired == []
+    finally:
+        _restore(pa, ph)
+        client.close()
+
+
 def test_unknown_job_200_gone(monkeypatch):
     """Valid token but the job isn't found in any profile -> 200 'gone'
     (NAS shouldn't retry a fire for a cancelled/completed job)."""
@@ -125,18 +150,23 @@ def test_valid_token_accepts_and_fires(monkeypatch):
         lambda: (lambda **kw: {"purpose": "cron_fire", "aud": "agent:x"}),
     )
     monkeypatch.setattr(web_server, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(web_server, "_fire_cron_job_for_profile",
-                        lambda p, j: fired.append((p, j)) or True)
+    monkeypatch.setattr(
+        web_server,
+        "_fire_cron_job_for_profile",
+        lambda p, j, fire_at=None: fired.append((p, j, fire_at)) or True,
+    )
 
     client, pa, ph = _client(auth_required=False)
     try:
-        resp = client.post("/api/cron/fire",
-                           headers={"Authorization": "Bearer good"},
-                           json={"job_id": "j1"})
+        resp = client.post(
+            "/api/cron/fire",
+            headers={"Authorization": "Bearer good"},
+            json={"job_id": "j1", "fire_at": "2026-06-18T12:00:00+00:00"},
+        )
         assert resp.status_code == 202
         assert resp.json()["job_id"] == "j1"
     finally:
         _restore(pa, ph)
         client.close()
     # background task ran the fire for the resolved profile
-    assert fired == [("default", "j1")]
+    assert fired == [("default", "j1", "2026-06-18T12:00:00+00:00")]
